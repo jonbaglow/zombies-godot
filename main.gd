@@ -6,7 +6,7 @@ extends Node3D
 const S := 0.0156
 const FL := 2.65
 const EYE := 1.65
-const R := 0.25
+const R := 0.2
 const STEP := 0.3
 const VM_LAYER := 1 << 19
 const SR := 22050
@@ -122,6 +122,14 @@ func _ready() -> void:
 	setup_hud()
 	if is_auto():
 		call_deferred("start_game")
+	if OS.has_feature("web") and str(JavaScriptBridge.eval("location.hash")).begins_with("#show"):
+		call_deferred("showcase", str(JavaScriptBridge.eval("location.hash")))
+	if "--ceil" in OS.get_cmdline_user_args():
+		call_deferred("ceilprobe")
+	if "--floormap" in OS.get_cmdline_user_args():
+		call_deferred("floormap")
+	if "--scenario" in OS.get_cmdline_user_args():
+		call_deferred("run_scenario")
 
 func setup_input() -> void:
 	var keys := {"move_f": [KEY_W, KEY_UP], "move_b": [KEY_S, KEY_DOWN], "move_l": [KEY_A, KEY_LEFT], "move_r": [KEY_D, KEY_RIGHT],
@@ -137,20 +145,41 @@ func setup_input() -> void:
 func setup_world() -> void:
 	var we := WorldEnvironment.new()
 	var env := Environment.new()
-	env.background_mode = Environment.BG_COLOR
-	env.background_color = Color("#141821")
+	env.background_mode = Environment.BG_SKY
+	var sky := Sky.new()
+	var sm := ProceduralSkyMaterial.new()
+	sm.sky_top_color = Color("#0d1226")
+	sm.sky_horizon_color = Color("#5a3a4e")
+	sm.sky_curve = 0.12
+	sm.ground_bottom_color = Color("#07080c")
+	sm.ground_horizon_color = Color("#2a1e28")
+	sm.sun_angle_max = 0.0
+	sky.sky_material = sm
+	env.sky = sky
+	env.glow_enabled = true
+	env.glow_intensity = 0.7
+	env.glow_bloom = 0.04
+	env.glow_hdr_threshold = 0.9
+	env.glow_blend_mode = Environment.GLOW_BLEND_MODE_SOFTLIGHT
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-	env.ambient_light_color = Color("#8a8496")
-	env.ambient_light_energy = 0.22
+	env.reflected_light_source = Environment.REFLECTION_SOURCE_DISABLED
+	env.ambient_light_color = Color("#8c8a96")
+	env.ambient_light_energy = 0.42
 	env.tonemap_mode = Environment.TONE_MAPPER_FILMIC
 	env.fog_enabled = true
-	env.fog_light_color = Color("#141821")
+	env.fog_light_color = Color("#1a1824")
 	env.fog_density = 0.035
 	we.environment = env
 	add_child(we)
+	if OS.has_feature("web"):
+		var hh := str(JavaScriptBridge.eval("location.hash"))
+		if "nofog" in hh: env.fog_enabled = false
+		if "noglow" in hh: env.glow_enabled = false
+		if "nosky" in hh: env.background_mode = Environment.BG_COLOR; env.background_color = Color("#ff00ff")
+		if "noamb" in hh: env.ambient_light_energy = 0.0
 	sun = DirectionalLight3D.new()
 	sun.light_color = Color("#9fb3ff")
-	sun.light_energy = 0.3
+	sun.light_energy = 0.45
 	sun.rotation = Vector3(deg_to_rad(-52), deg_to_rad(35), 0)
 	sun.shadow_enabled = true
 	sun.directional_shadow_max_distance = 40.0
@@ -160,9 +189,11 @@ func setup_world() -> void:
 	for i in spots.size():
 		var l := OmniLight3D.new()
 		l.light_color = Color("#ffcf8a") if i == 2 else Color("#ffd9a0")
-		l.light_energy = 0.22
-		l.omni_range = 7.5
-		l.omni_attenuation = 2.0
+		l.light_energy = 1.3
+		l.omni_range = 8.0
+		l.omni_attenuation = 1.2
+		l.shadow_enabled = i in [0, 2, 3, 4]
+		l.shadow_bias = 0.05
 		l.position = Vector3(X(spots[i][0]), spots[i][2], Z(spots[i][1]))
 		l.light_cull_mask = 0xFFFFF & ~VM_LAYER
 		add_child(l)
@@ -179,7 +210,14 @@ func setup_world() -> void:
 func load_house() -> void:
 	var house: Node3D = load("res://assets/house.glb").instantiate()
 	add_child(house)
+	var fixed := {}
 	for mi in house.find_children("*", "MeshInstance3D", true, false):
+		# the model was built with some one-sided faces (ceilings seen from below); show both sides
+		for si in mi.mesh.get_surface_count():
+			var mt = mi.mesh.surface_get_material(si)
+			if mt is BaseMaterial3D and not fixed.has(mt):
+				mt.cull_mode = BaseMaterial3D.CULL_DISABLED
+				fixed[mt] = true
 		if String(mi.name).begins_with("C_"):
 			var sb := StaticBody3D.new()
 			sb.collision_layer = 1
@@ -225,11 +263,11 @@ func build_level_objects() -> void:
 	# stair debris
 	var dc := ["#6b5a48", "#5b4a3a", "#7d6a55", "#4b4038", "#8a7a66"]
 	for i in 9:
-		var d := solid_box(0.4 + randf() * 0.5, 0.3 + randf() * 0.4, 0.3 + randf() * 0.4, M(dc[i % 5]),
-			Vector3(X(372) + (randf() - 0.5) * 0.5, 0.2 + floor(i / 3.0) * 0.45, Z(1658) + (randf() - 0.5) * 0.4))
+		var d := solid_box(0.35 + randf() * 0.25, 0.3 + randf() * 0.4, 0.3 + randf() * 0.4, M(dc[i % 5]),
+			Vector3(X(372) - 0.05 + (randf() - 0.5) * 0.2, 0.2 + floor(i / 3.0) * 0.45, Z(1658) + (randf() - 0.5) * 0.4))
 		d.rotation = Vector3(randf() * 0.4, randf() * 3.0, randf() * 0.4)
 		debris.append(d)
-	var plank := solid_box(1.3, 0.08, 0.18, M("#8a6440"), Vector3(X(372), 1.1, Z(1650)))
+	var plank := solid_box(1.0, 0.08, 0.18, M("#8a6440"), Vector3(X(372), 1.1, Z(1650)))
 	plank.rotation.z = 0.7
 	debris.append(plank)
 	var door := solid_box(0.82, 1.7, 0.05, M("#5b4a3a"), Vector3(X(372), 0.85, Z(1643)))
@@ -284,9 +322,9 @@ func machine(x1: float, z1: float, x2: float, z2: float, body: String, glow: Str
 
 func chalk(p: Vector3, ry: float, txt: String) -> void:
 	var lb := Label3D.new()
-	lb.text = txt + "\n▬▬▬▬▬▙▄"
-	lb.font_size = 56
-	lb.pixel_size = 0.0045
+	lb.text = txt
+	lb.font_size = 48
+	lb.pixel_size = 0.0032
 	lb.outline_size = 0
 	lb.modulate = Color(0.94, 0.94, 0.9, 0.9)
 	lb.position = p
@@ -362,6 +400,11 @@ var flash_s: MeshInstance3D
 var VB := Vector3(0.15, -0.15, -0.3)
 var kick := 0.0
 var bob := 0.0
+var shake := 0.0
+var sway := Vector2()
+var last_yaw := 0.0
+var last_pitch := 0.0
+var step_d := 0.0
 var last_p := Vector3()
 var GM := {}
 
@@ -376,6 +419,7 @@ func setup_viewmodel() -> void:
 	layer.add_child(cont)
 	vm_vp = SubViewport.new()
 	vm_vp.transparent_bg = true
+	vm_vp.own_world_3d = true
 	vm_vp.handle_input_locally = false
 	vm_vp.msaa_3d = Viewport.MSAA_2X
 	cont.add_child(vm_vp)
@@ -412,9 +456,33 @@ func setup_viewmodel() -> void:
 		"glow": M("#5dff9a", 0, 1, "", 1, 1, true), "red": M("#ff3b2f", 0, 1, "", 1, 1, true), "glass": M("#88c8ff", 0.0, 0.1, "", 1.0, 0.45),
 		"upg": M("#5532c8", 0.7, 0.28, "#24105e", 0.7), "upg2": M("#3a2390", 0.7, 0.35, "#1a0a44", 0.5), "cyan": M("#5ef0ff", 0, 1, "", 1, 1, true)}
 	flash_s = MeshInstance3D.new()
-	var sm := SphereMesh.new(); sm.radius = 0.028; sm.height = 0.056
-	flash_s.mesh = sm
-	flash_s.material_override = M("#ffd27a", 0, 1, "", 1, 0.9, true)
+	var fm := StandardMaterial3D.new()
+	var gt := GradientTexture2D.new()
+	gt.fill = GradientTexture2D.FILL_RADIAL
+	gt.fill_from = Vector2(0.5, 0.5); gt.fill_to = Vector2(1.0, 0.5)
+	var gr := Gradient.new()
+	gr.set_color(0, Color(1, 1, 0.9, 1)); gr.set_color(1, Color(1, 0.6, 0.1, 0))
+	gr.add_point(0.3, Color(1, 0.85, 0.4, 0.9))
+	gt.gradient = gr
+	fm.albedo_texture = gt
+	fm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	fm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	fm.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	fm.cull_mode = BaseMaterial3D.CULL_DISABLED
+	var am := ArrayMesh.new()
+	for k in 3:
+		var qm := QuadMesh.new(); qm.size = [Vector2(0.16, 0.16), Vector2(0.3, 0.09), Vector2(0.09, 0.3)][k]
+		var arr := qm.get_mesh_arrays()
+		var verts: PackedVector3Array = arr[Mesh.ARRAY_VERTEX]
+		for i in verts.size():
+			var v := verts[i]
+			if k == 1: verts[i] = Vector3(0, v.y, v.x - 0.1)
+			if k == 2: verts[i] = Vector3(v.x, 0, v.y - 0.1)
+		arr[Mesh.ARRAY_VERTEX] = verts
+		am.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
+		am.surface_set_material(k, fm)
+	flash_s.mesh = am
+	flash_s.material_override = fm
 	flash_s.layers = VM_LAYER
 	flash_s.visible = false
 
@@ -526,7 +594,7 @@ func style_vm() -> void:
 	gun_m.add_child(flash_s)
 	var c := Color("#5dff9a") if g.k == "blaster" else (Color("#b89cff") if g.up else Color("#ffcc66"))
 	flash.light_color = c; world_flash.light_color = c
-	(flash_s.material_override as StandardMaterial3D).albedo_color = Color(c, 0.9)
+	(flash_s.material_override as StandardMaterial3D).albedo_color = Color(c.lightened(0.4), 1.0)
 
 func set_crate_gun(k: String) -> void:
 	if crate_shown == k: return
@@ -538,6 +606,7 @@ func set_crate_gun(k: String) -> void:
 
 # ---------- audio: simple synthesised effects, like the web version ----------
 var snd := {}
+var amb: AudioStreamPlayer
 var players: Array = []
 var pidx := 0
 
@@ -608,6 +677,23 @@ func setup_audio() -> void:
 	snd.reload = _wav(_tone(_tone(PackedFloat32Array(), 0, 300, 0.05, "square", 0.05), 0.25, 220, 0.06, "square", 0.05))
 	snd.knife = _wav(_noise(PackedFloat32Array(), 0, 0.08, 0.2, 3000))
 	snd.stairs = _wav(_noise(PackedFloat32Array(), 0, 0.6, 0.4, 700))
+	for i in 3: snd["step" + str(i)] = _wav(_noise(PackedFloat32Array(), 0, 0.07, 0.14 + i * 0.02, 380 + i * 90))
+	snd.hit = _wav(_tone(_noise(PackedFloat32Array(), 0, 0.09, 0.3, 500), 0, 1800, 0.03, "square", 0.03))
+	# looping night wind
+	var wind := PackedFloat32Array()
+	wind.resize(SR * 6)
+	var y := 0.0
+	for i in wind.size():
+		y += 0.012 * ((randf() * 2 - 1) - y)
+		var env_a := 0.5 + 0.5 * sin(TAU * i / float(wind.size()) * 2.0) * sin(TAU * i / float(wind.size()) * 3.0)
+		wind[i] = y * (1.2 + env_a * 1.6)
+	var ww := _wav(wind)
+	ww.loop_mode = AudioStreamWAV.LOOP_FORWARD
+	ww.loop_end = wind.size()
+	amb = AudioStreamPlayer.new()
+	amb.stream = ww
+	amb.volume_db = -6.0
+	add_child(amb)
 	for i in 12:
 		var p := AudioStreamPlayer.new()
 		add_child(p)
@@ -629,6 +715,22 @@ var over_panel: Control
 var over_text: Label
 var tbtns := {}
 var joy_ui: Control
+
+class Cross extends Control:
+	var spread := 0.0
+	var hit := 0.0
+	var kill := false
+	func _draw() -> void:
+		var c := size / 2
+		var g := 7.0 + spread * 26.0
+		var col := Color(1, 1, 1, 0.85)
+		for d in [Vector2(1, 0), Vector2(-1, 0), Vector2(0, 1), Vector2(0, -1)]:
+			draw_line(c + d * g, c + d * (g + 9), Color(0, 0, 0, 0.5), 4)
+			draw_line(c + d * g, c + d * (g + 9), col, 2)
+		if hit > 0:
+			var hc := Color(1, 0.25, 0.2, hit * 8) if kill else Color(1, 1, 1, hit * 8)
+			for d in [Vector2(1, 1), Vector2(-1, 1), Vector2(1, -1), Vector2(-1, -1)]:
+				draw_line(c + d * 6, c + d * 13, hc, 3)
 
 class Joy extends Control:
 	var knob := Vector2()
@@ -665,7 +767,23 @@ func setup_hud() -> void:
 	dmg.material = smat
 	root.add_child(dmg)
 	hud.dmg = smat
-	hud.round = lbl(root, 72, Color("#c0281f"), 10)
+	var th := Theme.new()
+	var bn := StyleBoxFlat.new(); bn.bg_color = Color("#6e1a16"); bn.set_corner_radius_all(6); bn.border_color = Color("#e8463a"); bn.set_border_width_all(2)
+	bn.content_margin_left = 24; bn.content_margin_right = 24
+	var bh := bn.duplicate(); bh.bg_color = Color("#9a2a20")
+	var bp := bn.duplicate(); bp.bg_color = Color("#4a100e")
+	th.set_stylebox("normal", "Button", bn); th.set_stylebox("hover", "Button", bh); th.set_stylebox("pressed", "Button", bp); th.set_stylebox("focus", "Button", StyleBoxEmpty.new())
+	th.set_color("font_color", "Button", Color("#f3e9dc")); th.set_color("font_hover_color", "Button", Color.WHITE)
+	root.theme = th
+	for pn in ["ptsbox", "ammobox"]:
+		var pb := Panel.new()
+		var sbx := StyleBoxFlat.new(); sbx.bg_color = Color(0, 0, 0, 0.45); sbx.set_corner_radius_all(8)
+		sbx.border_color = Color(1, 1, 1, 0.08); sbx.set_border_width_all(1)
+		pb.add_theme_stylebox_override("panel", sbx)
+		pb.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		root.add_child(pb)
+		hud[pn] = pb
+	hud.round = lbl(root, 84, Color("#b3241b"), 12)
 	hud.round.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
 	hud.round.position = Vector2(24, -110)
 	hud.pts = lbl(root, 30, Color("#ffe08a"))
@@ -676,11 +794,12 @@ func setup_hud() -> void:
 	hud.prompt.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	hud.msg = lbl(root, 40, Color("#ffd9a0"), 8)
 	hud.msg.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	hud.cross = lbl(root, 26, Color(1, 1, 1, 0.8), 3)
-	hud.cross.text = "+"
-	hud.hm = lbl(root, 34, Color(1, 1, 1, 0.95), 3)
-	hud.hm.text = "×"
-	hud.hm.modulate.a = 0.0
+	hud.cross = Cross.new()
+	hud.cross.set_anchors_preset(Control.PRESET_FULL_RECT)
+	hud.cross.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	hud.cross.visible = false
+	root.add_child(hud.cross)
+	hud.hm = hud.cross
 	# touch controls
 	joy_ui = Joy.new()
 	joy_ui.size = Vector2(120, 120)
@@ -707,8 +826,14 @@ func setup_hud() -> void:
 	# start screen
 	start_panel = overlay(root)
 	var vb: VBoxContainer = start_panel.get_child(0).get_child(0)
-	var t := lbl(vb, 48, Color("#e8463a"), 10); t.text = "LAST STAND AT NUMBER 37"
-	var t2 := lbl(vb, 20, Color("#cfd6e6"), 4); t2.text = "Godot edition"
+	var t := lbl(vb, 64, Color("#e8463a"), 12); t.text = "LAST STAND"
+	var t1 := lbl(vb, 30, Color("#f3e9dc"), 8); t1.text = "AT NUMBER 37"
+	var t2 := lbl(vb, 16, Color("#9aa3b8"), 4); t2.text = "37 Budock Terrace  ·  Godot edition"
+	best_lbl = lbl(vb, 18, Color("#ffd27a"), 4)
+	best_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	var best := load_best()
+	best_lbl.text = ("Best: round %d" % best) if best > 0 else ""
+	t1.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	var help := lbl(vb, 18, Color("#cfd6e6"), 4)
 	help.autowrap_mode = TextServer.AUTOWRAP_WORD
 	help.custom_minimum_size = Vector2(520, 0)
@@ -731,9 +856,19 @@ func setup_hud() -> void:
 	layout_hud()
 	get_viewport().size_changed.connect(layout_hud)
 
+var best_lbl: Label
+func load_best() -> int:
+	var c := ConfigFile.new()
+	if c.load("user://best.cfg") == OK: return int(c.get_value("game", "best", 0))
+	return 0
+func save_best(r: int) -> void:
+	var c := ConfigFile.new()
+	c.set_value("game", "best", r)
+	c.save("user://best.cfg")
+
 func overlay(root: Control) -> Control:
 	var bg := ColorRect.new()
-	bg.color = Color(0.03, 0.04, 0.06, 0.78)
+	bg.color = Color(0.03, 0.03, 0.05, 0.72)
 	bg.set_anchors_preset(Control.PRESET_FULL_RECT)
 	root.add_child(bg)
 	var cc := CenterContainer.new()
@@ -769,14 +904,17 @@ func btn_rects() -> Dictionary:
 func layout_hud() -> void:
 	var s := vsize()
 	hud.round.position = Vector2(28, s.y - 120)
-	hud.pts.position = Vector2(30, s.y - 165)
+	hud.pts.position = Vector2(38, s.y - 168)
+	hud.ptsbox.position = Vector2(26, s.y - 172); hud.ptsbox.size = Vector2(150, 44)
+	hud.ptsbox.visible = gs.started
 	hud.pw.position = Vector2(30, 24)
 	hud.gun.position = Vector2(s.x - 330, s.y - 120) if not touch else Vector2(30, 24 + 34)
 	hud.ammo.position = Vector2(s.x - 330, s.y - 88) if not touch else Vector2(30, 24 + 66)
+	hud.ammobox.position = hud.gun.position - Vector2(14, 8); hud.ammobox.size = Vector2(230, 80)
+	hud.ammobox.visible = gs.started
 	hud.prompt.position = Vector2(0, s.y * 0.62); hud.prompt.size = Vector2(s.x, 40)
 	hud.msg.position = Vector2(0, s.y * 0.22); hud.msg.size = Vector2(s.x, 60)
-	hud.cross.position = s / 2 - Vector2(8, 18)
-	hud.hm.position = s / 2 - Vector2(10, 24)
+
 	var rects := btn_rects()
 	for b in tbtns:
 		tbtns[b].position = rects[b].position
@@ -818,12 +956,15 @@ func say(t: String, d := 2.5) -> void:
 # ================= GAME FLOW =================
 func start_game() -> void:
 	start_panel.visible = false
+	hud.cross.visible = true
 	gs = fresh()
 	gs.started = true
 	pos = Vector3(X(425), 0, Z(1300)); feet = 0.0; yaw = PI; pitch = 0.0
 	var f := floor_at(pos.x, pos.z)
 	if f != INF: feet = f
 	cam.fov = 75
+	if not amb.playing: amb.play()
+	call_deferred("layout_hud")
 	style_vm()
 	next_round()
 	if touch:
@@ -843,6 +984,7 @@ func hit_player() -> void:
 	if not gs.alive: return
 	gs.hp -= 50
 	gs.hurtT = 0.0
+	shake = 0.5
 	play("hurt")
 	if gs.hp <= 0:
 		gs.alive = false
@@ -853,7 +995,12 @@ func game_over() -> void:
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	over_panel.visible = true
 	var r: int = gs.round - 1
-	over_text.text = "You survived %d %s with %d kills" % [r, "round" if r == 1 else "rounds", gs.kills]
+	var best := load_best()
+	var rec := ""
+	if r > best:
+		save_best(r); rec = "\nNew best!"
+		best_lbl.text = "Best: round %d" % r
+	over_text.text = "You survived %d %s with %d kills%s" % [r, "round" if r == 1 else "rounds", gs.kills, rec]
 	for b in tbtns: tbtns[b].visible = false
 
 func reset_game() -> void:
@@ -997,15 +1144,15 @@ func _input(e: InputEvent) -> void:
 		if e.pressed and e.physical_keycode == KEY_ESCAPE: Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 
 # ================= COMBAT =================
-func fire() -> void:
+func fire() -> bool:
 	var g: Dictionary = gs.guns[gs.cur]
 	var s := st(g)
-	if gs.rlT > 0 or gs.fireT > 0: return
+	if gs.rlT > 0 or gs.fireT > 0: return false
 	if g.mag <= 0:
 		if g.res > 0: reload()
 		else: play("empty")
 		gs.fireT = 0.25
-		return
+		return true
 	g.mag -= 1
 	gs.fireT = s.rate
 	play("shot_" + g.k)
@@ -1028,12 +1175,69 @@ func fire() -> void:
 			continue
 		var col: Object = h.collider
 		if col and col.has_meta("z"):
+			burst(h.position, h.normal, Color("#6a0b0b"), 14, 3.0, 0.035, 9.8, 0.6)
+		else:
+			burst(h.position, h.normal, Color("#b9b1a3"), 8, 2.2, 0.02, 6.0, 0.4)
+			hole(h.position, h.normal)
+		if col and col.has_meta("z"):
 			var z = col.get_meta("z")
 			var head: bool = col.get_meta("head")
 			var mult := (2.0 if head and not s.has("pel") else 1.0) * (0.5 if s.has("pel") and from.distance_to(h.position) > 6 else 1.0)
 			hurt_z(z, s.dmg * mult, "head" if head else "body")
 	if g.mag == 0 and g.res > 0:
 		get_tree().create_timer(0.2).timeout.connect(reload)
+	return true
+
+func burst(p: Vector3, n: Vector3, col: Color, amount: int, speed: float, size: float, grav := 9.8, life := 0.6) -> void:
+	var ps := CPUParticles3D.new()
+	ps.one_shot = true
+	ps.amount = amount
+	ps.lifetime = life
+	ps.explosiveness = 1.0
+	ps.direction = n
+	ps.spread = 50.0
+	ps.initial_velocity_min = speed * 0.4
+	ps.initial_velocity_max = speed
+	ps.gravity = Vector3(0, -grav, 0)
+	ps.scale_amount_min = 0.5
+	ps.scale_amount_max = 1.3
+	var bm := BoxMesh.new()
+	bm.size = Vector3.ONE * size
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = col
+	mat.roughness = 0.6
+	bm.material = mat
+	ps.mesh = bm
+	ps.position = p
+	add_child(ps)
+	ps.emitting = true
+	get_tree().create_timer(life + 0.4).timeout.connect(ps.queue_free)
+
+var holes: Array = []
+var hole_mat: StandardMaterial3D
+func hole(p: Vector3, n: Vector3) -> void:
+	if not hole_mat:
+		hole_mat = StandardMaterial3D.new()
+		var gt := GradientTexture2D.new()
+		gt.fill = GradientTexture2D.FILL_RADIAL
+		gt.fill_from = Vector2(0.5, 0.5); gt.fill_to = Vector2(1.0, 0.5)
+		var gr := Gradient.new()
+		gr.set_color(0, Color(0.05, 0.04, 0.03, 0.95)); gr.set_color(1, Color(0.1, 0.08, 0.06, 0.0))
+		gr.add_point(0.45, Color(0.12, 0.1, 0.08, 0.7))
+		gt.gradient = gr
+		hole_mat.albedo_texture = gt
+		hole_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		hole_mat.roughness = 1.0
+	var q := MeshInstance3D.new()
+	var qm := QuadMesh.new(); qm.size = Vector2(0.07, 0.07)
+	q.mesh = qm
+	q.material_override = hole_mat
+	q.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(q)
+	var up := Vector3.RIGHT if abs(n.y) > 0.9 else Vector3.UP
+	q.global_transform = Transform3D(Basis.looking_at(-n, up), p + n * 0.004)
+	holes.append(q)
+	if holes.size() > 80: holes.pop_front().queue_free()
 
 func boom(p: Vector3) -> void:
 	var m := MeshInstance3D.new()
@@ -1098,6 +1302,9 @@ class Zom:
 	var inside := false
 	var direct := false
 	var flashT := 0.0
+	var tp: Node3D
+	var rise := 0.0
+	var riseY := 0.0
 
 var zs: Array = []
 const SKIN := ["#7d8a6a", "#8a8f6c", "#6e7d63"]
@@ -1128,24 +1335,43 @@ func spawn_z() -> void:
 	var sh := M(SHIRT[randi() % 5])
 	var tr := M("#2b2b33")
 	z.mats = [sk, sh, tr]
-	var eye := M("#ffb000", 0, 1, "", 1, 1, true)
-	zpart(z, g, 0.42, 0.6, 0.24, sh, Vector3(0, 1.15, 0))
-	zpart(z, g, 0.26, 0.28, 0.26, sk, Vector3(0, 1.6, 0.02), true)
+	var eye := M("#ffb000", 0, 1, "#ffae00", 4.0)
+	var blood := M("#4a0a0a", 0.0, 0.4)
+	var shoe := M("#1c1a18")
+	var hand := M(SKIN[randi() % 3])
+	z.mats.append(hand)
+	# torso leans forward from the hips
+	var tp := Node3D.new(); tp.position = Vector3(0, 0.85, 0); tp.rotation.x = 0.22 + randf() * 0.1; g.add_child(tp)
+	zpart(z, tp, 0.42, 0.6, 0.24, sh, Vector3(0, 0.3, 0))
+	zpart(z, tp, 0.26, 0.28, 0.26, sk, Vector3(0, 0.76, 0.06), true)
+	var jaw := box_mesh(0.2, 0.06, 0.2, M("#3a2a26")); jaw.position = Vector3(0, 0.6, 0.1); tp.add_child(jaw)
 	for ex in [-0.06, 0.06]:
-		var e := box_mesh(0.05, 0.03, 0.01, eye)
-		e.position = Vector3(ex, 1.63, 0.155)
-		g.add_child(e)
+		var e := box_mesh(0.055, 0.035, 0.01, eye)
+		e.position = Vector3(ex, 0.79, 0.195)
+		tp.add_child(e)
+	# stains and torn hem
+	var st1 := box_mesh(0.16 + randf() * 0.08, 0.12 + randf() * 0.1, 0.01, blood); st1.position = Vector3((randf() - 0.5) * 0.2, 0.3 + randf() * 0.15, 0.125); tp.add_child(st1)
+	for i in 3:
+		var rip := box_mesh(0.09, 0.06 + randf() * 0.1, 0.02, sh); rip.position = Vector3(-0.14 + i * 0.14, -0.02 - randf() * 0.05, 0.11); rip.rotation.z = (randf() - 0.5) * 0.5; tp.add_child(rip)
 	z.lp = Node3D.new(); z.lp.position = Vector3(-0.11, 0.85, 0); g.add_child(z.lp)
 	z.rp = Node3D.new(); z.rp.position = Vector3(0.11, 0.85, 0); g.add_child(z.rp)
-	zpart(z, z.lp, 0.16, 0.85, 0.18, tr, Vector3(0, -0.42, 0))
-	zpart(z, z.rp, 0.16, 0.85, 0.18, tr, Vector3(0, -0.42, 0))
-	z.la = Node3D.new(); z.la.position = Vector3(-0.28, 1.38, 0); g.add_child(z.la)
-	z.ra = Node3D.new(); z.ra.position = Vector3(0.28, 1.38, 0); g.add_child(z.ra)
-	zpart(z, z.la, 0.12, 0.12, 0.6, sk, Vector3(0, -0.04, 0.28))
-	zpart(z, z.ra, 0.12, 0.12, 0.6, sk, Vector3(0, -0.04, 0.28))
+	for lp in [z.lp, z.rp]:
+		zpart(z, lp, 0.16, 0.85, 0.18, tr, Vector3(0, -0.42, 0))
+		var sb := box_mesh(0.17, 0.08, 0.26, shoe); sb.position = Vector3(0, -0.82, 0.04); lp.add_child(sb)
+	z.la = Node3D.new(); z.la.position = Vector3(-0.28, 0.53, 0.02); tp.add_child(z.la)
+	z.ra = Node3D.new(); z.ra.position = Vector3(0.28, 0.53, 0.02); tp.add_child(z.ra)
+	for arm in [z.la, z.ra]:
+		zpart(z, arm, 0.12, 0.12, 0.6, sk, Vector3(0, -0.04, 0.28))
+		var hm := box_mesh(0.11, 0.06, 0.14, hand); hm.position = Vector3(0, -0.05, 0.62); hm.rotation.x = 0.3; arm.add_child(hm)
+	z.tp = tp
 	g.scale = Vector3.ONE * (0.9 + randf() * 0.2)
 	g.position = N[sp_id].p + Vector3((randf() - 0.5) * 0.6, 0, (randf() - 0.5) * 0.6)
 	add_child(g)
+	# climb out of the ground
+	z.riseY = g.position.y
+	z.rise = 1.0
+	g.position.y -= 1.7
+	burst(Vector3(g.position.x, z.riseY + 0.05, g.position.z), Vector3.UP, Color("#3b2c20"), 26, 3.0, 0.06, 9.8, 1.0)
 	var r: int = gs.round
 	z.hp = 150.0 + 100.0 * (r - 1) if r < 10 else 950.0 * pow(1.1, r - 9)
 	var run: bool = r >= 4 and randf() < min(0.8, (r - 3) * 0.15)
@@ -1162,6 +1388,8 @@ func kill_z(z: Zom, how: String) -> void:
 	z.deadT = 0.0
 	for b in z.bodies: b.collision_layer = 0
 	gs.kills += 1
+	hud.cross.kill = true; hit_t = 0.14
+	burst(z.g.position + Vector3(0, 1.2, 0), Vector3.UP, Color("#5a0909"), 22, 3.5, 0.045, 9.8, 0.8)
 	add_pts(100 if how == "head" else (130 if how == "knife" else 60))
 	if gs.drops < 4 and randf() < 0.035:
 		gs.drops += 1
@@ -1173,8 +1401,10 @@ func hurt_z(z: Zom, d: float, how: String) -> void:
 	z.hp -= d
 	add_pts(10)
 	play("hit")
-	hit_t = 0.09
+	hit_t = max(hit_t, 0.09)
+	hud.cross.kill = false
 	z.flashT = 0.08
+	if z.tp: z.tp.rotation.z = (randf() - 0.5) * 0.5
 	for m in z.mats:
 		m.emission_enabled = true; m.emission = Color("#550000")
 	if z.hp <= 0: kill_z(z, how)
@@ -1314,6 +1544,9 @@ func _physics_process(dt: float) -> void:
 		cam.look_at(c)
 		return
 	if gs.alive: walk_step(dt)
+	shake = max(0.0, shake - dt * 1.6)
+	cam.h_offset = (randf() - 0.5) * shake * 0.12
+	cam.v_offset = (randf() - 0.5) * shake * 0.12
 	vm_cam.global_transform = cam.global_transform
 	game_step(dt)
 
@@ -1322,10 +1555,13 @@ func game_step(dt: float) -> void:
 		msg_t -= dt
 		if msg_t <= 0: hud.msg.modulate.a = 0.0
 	hit_t -= dt
-	hud.hm.modulate.a = 1.0 if hit_t > 0 else 0.0
+	hud.cross.hit = max(0.0, hit_t)
+	var moving_now: float = Vector2(pos.x - last_p.x, pos.z - last_p.z).length() / max(dt, 1e-3)
+	hud.cross.spread = lerp(hud.cross.spread, clamp(kick * 0.8 + moving_now * 0.12, 0.0, 1.0), min(1.0, dt * 12))
+	hud.cross.queue_redraw()
 	fl_t -= dt
 	if fl_t <= 0:
-		flick.light_energy = 0.03 if randf() < 0.15 else 0.22
+		flick.light_energy = 0.15 if randf() < 0.15 else 1.3
 		fl_t = 0.05 + randf() * 0.4
 	# viewmodel placement and animation
 	kick = max(0.0, kick - dt * 7)
@@ -1344,10 +1580,17 @@ func game_step(dt: float) -> void:
 	if gun_m: flash.position = (gun_m.get_meta("muzzle") as Vector3) + VB
 	var mv: float = Vector2(pos.x - last_p.x, pos.z - last_p.z).length() / max(dt, 1e-3)
 	last_p = pos
-	if mv > 0.3 and mv < 8: bob += dt * mv * 5.5
+	if mv > 0.3 and mv < 8:
+		bob += dt * mv * 5.5
+		step_d += mv * dt
+		if step_d > (0.75 if mv < 2.5 else 0.95):
+			step_d = 0.0
+			play("step" + str(randi() % 3))
+	sway = sway.lerp(Vector2(clamp(wrapf(yaw - last_yaw, -PI, PI) * 2.5, -0.06, 0.06), clamp((pitch - last_pitch) * 2.5, -0.06, 0.06)), min(1.0, dt * 10))
+	last_yaw = yaw; last_pitch = pitch
 	var kz: float = KICK[gs.guns[gs.cur].k]
-	vm.position = Vector3(VB.x + sin(bob) * 0.008, VB.y + abs(cos(bob)) * 0.008 + sin(Time.get_ticks_msec() / 600.0) * 0.002, VB.z + kick * kz)
-	vm.rotation = Vector3(kick * kz * 3, 0, 0)
+	vm.position = Vector3(VB.x + sin(bob) * 0.008 - sway.x * 0.25, VB.y + abs(cos(bob)) * 0.008 + sin(Time.get_ticks_msec() / 600.0) * 0.002 - sway.y * 0.25, VB.z + kick * kz)
+	vm.rotation = Vector3(kick * kz * 3 + sway.y, sway.x, 0)
 	if gun_m:
 		var parts: Dictionary = gun_m.get_meta("parts")
 		if parts.has("slide"): parts.slide.position.z = -0.06 + kick * 0.03
@@ -1374,8 +1617,7 @@ func game_step(dt: float) -> void:
 			g.mag += n; g.res -= n
 	if gs.trig:
 		var s := st(gs.guns[gs.cur])
-		fire()
-		if not s.get("auto", false): gs.trig = false
+		if fire() and not s.get("auto", false): gs.trig = false
 	# health regen
 	gs.hurtT += dt
 	if gs.hurtT > 3.5: gs.hp = min(gs.maxhp, gs.hp + dt * 80)
@@ -1459,6 +1701,12 @@ func game_step(dt: float) -> void:
 			if z.deadT > 3:
 				g.queue_free(); zs.remove_at(i)
 			continue
+		if z.rise > 0:
+			z.rise -= dt / 1.4
+			g.position.y = z.riseY - 1.7 * max(0.0, z.rise)
+			z.la.rotation.x = -2.2 + sin(now / 150.0) * 0.3; z.ra.rotation.x = -2.0 - sin(now / 150.0) * 0.3
+			continue
+		z.tp.rotation.z = lerp(z.tp.rotation.z, 0.0, min(1.0, dt * 8))
 		z.growlT -= dt
 		if z.growlT <= 0:
 			z.growlT = 4 + randf() * 8
@@ -1551,6 +1799,9 @@ var at_t := 0.0
 var at_log := 0.0
 func autotest(dt: float) -> void:
 	at_t += dt
+	if "--soak" in OS.get_cmdline_user_args():
+		gs.hp = 1e9; gs.maxhp = 1e9
+		for g in gs.guns: g.res = 999
 	at_log += dt
 	# aim at the nearest live zombie and fire, so the round loop is exercised
 	var best: Zom = null
@@ -1567,10 +1818,330 @@ func autotest(dt: float) -> void:
 		gs.trig = true
 	else:
 		gs.trig = false
-	if at_log > 5:
+	if at_log > (60 if "--soak" in OS.get_cmdline_user_args() else 5):
 		at_log = 0
 		var inside := 0
 		for z in zs: if z.inside and not z.dead: inside += 1
 		var bn := []
 		for b in bars: bn.append(b.n)
 		print("t=%d round=%d pts=%d hp=%d kills=%d zombies=%d inside=%d boards=%s ammo=%d/%d feet=%.2f" % [at_t, gs.round, gs.pts, gs.hp, gs.kills, zs.size(), inside, str(bn), gs.guns[gs.cur].mag, gs.guns[gs.cur].res, feet])
+
+
+# ---------- scripted scenario test: walks the house and uses everything ----------
+var scen_fail := 0
+func check(ok: bool, what: String) -> void:
+	print(("PASS " if ok else "FAIL ") + what)
+	if not ok: scen_fail += 1
+
+func frames(n: int) -> void:
+	for i in n: await get_tree().physics_frame
+
+func walk_to(node_id: String, timeout := 12.0) -> bool:
+	var t := 0.0
+	var tp: Vector3 = N[node_id].p
+	print("  walk ", node_id, " at ", Time.get_ticks_msec())
+	while t < timeout:
+		var d := Vector2(tp.x - pos.x, tp.z - pos.z)
+		if d.length() < 0.3: jy = 0.0; return true
+		yaw = atan2(-d.x, -d.y)
+		jy = -1.0 if d.length() > 0.8 else -0.6
+		await get_tree().physics_frame
+		t += 1.0 / 60.0
+	jy = 0.0
+	print("  stuck near ", pos, " feet ", feet, " heading to ", node_id)
+	return false
+
+func walk_pt(px: float, pz: float, timeout := 10.0) -> bool:
+	var id := "_tmp"
+	N[id] = {"id": id, "p": Vector3(X(px), feet, Z(pz)), "nb": []}
+	var ok := await walk_to(id, timeout)
+	N.erase(id)
+	return ok
+
+func walk_route(ids: Array) -> bool:
+	for id in ids:
+		if not await walk_to(id): return false
+	return true
+
+func use_at(p: Vector3, lvl: int) -> void:
+	pos = Vector3(p.x, 0, p.z); feet = FL if lvl == 1 else 0.0
+	var f := floor_at(pos.x, pos.z)
+	if f != INF: feet = f
+	await frames(2)
+	gs.use = true
+	await frames(2)
+
+func run_scenario() -> void:
+	start_game()
+	if "--reachmap" in OS.get_cmdline_user_args():
+		stairs_open = true
+		for d in debris: show_solid(d, false)
+		await reach_test()
+		get_tree().quit()
+		return
+	gs.toSpawn = 0
+	gs.breakT = -1e9
+	gs.hp = 1e9; gs.maxhp = 1e9
+	gs.pts = 100000
+	await frames(5)
+	# blocked stairs, then everything reachable on foot
+	check(not (await reach_test()).has("b1"), "upstairs is sealed off before the stairs are cleared")
+	# wall buys and perks
+	await use_at(A(372, 1430), 0); check(has_gun("smg"), "buy SMG")
+	await use_at(A(475, 1600), 0); check(has_gun("rifle"), "buy rifle (replaces current gun)")
+	await use_at(A(600, 1310), 0); check(gs.tough and gs.maxhp == 250.0, "Tough Brew")
+	await use_at(A(400, 1690), 0); check(stairs_open, "clear the stairs")
+	var reach := await reach_test()
+	for id in ["k_a", "k_b", "e_top", "e_r", "fr_in", "lobby", "dr_in", "dr_s", "h_top", "h_b", "h_front", "fd_in", "lv", "lv_r", "bay_in",
+			"st_t", "u_x", "b2", "bath", "ext_land"]:
+		check(reach.has(id), "player can walk to " + id)
+	pos = N.st_b.p; feet = 0.0
+	await frames(2)
+	check(await walk_route(["st_b", "st_t"]), "climb the stairs")
+	await walk_pt(380, 1440)
+	await frames(30)
+	check(abs(feet - FL) < 0.1, "upstairs floor height (feet %.2f)" % feet)
+	check(await walk_pt(380, 1440) and await walk_pt(414, 1442) and await walk_pt(414, 1500) and await walk_route(["u_hall", "u_s"]), "player walks from the landing along the upstairs hall")
+	check(await walk_route(["m_door", "m"]), "player walks into the master bedroom")
+	check(await walk_route(["m_door", "u_s", "off_door", "off"]), "player walks into the office")
+	check(await walk_route(["off_door", "u_s", "u_hall", "b1_door", "b1"]), "player walks into bedroom 1")
+	check(abs(feet - FL) < 0.1, "still upstairs after the tour (feet %.2f)" % feet)
+	await use_at(A(505, 1645), 1); check(gs.quick, "Quick Hands")
+	await use_at(A(U(400), V(1720)), 1); check(has_gun("shotgun"), "buy shotgun upstairs")
+	await use_at(A(505, 1830), 1); check(gs.guns[gs.cur].up, "upgrade station")
+	# down the stairs again
+	pos = N.u_x.p; feet = FL
+	await frames(2)
+	check(await walk_route(["st_t", "st_b", "h_b"]), "walk back down the stairs")
+	check(abs(feet) < 0.1, "back on the ground floor (feet %.2f)" % feet)
+	# mystery crate
+	await use_at(A(620, 1590), 0)
+	check(crate_state == "spin", "crate opens")
+	await frames(270)
+	check(crate_state == "ready", "crate offers a gun (%s)" % crate_k)
+	var k := crate_k
+	gs.use = true
+	await frames(2)
+	check(has_gun(k), "take the crate gun")
+	# every gun shoots and damages a zombie
+	for gk in ["pistol", "smg", "rifle", "shotgun", "lmg", "blaster"]:
+		gs.guns = [mk(gk)]; gs.cur = 0; style_vm()
+		gs.fireT = 0.0; gs.rlT = 0.0
+		pos = N.k_b.p; feet = -0.36
+		await frames(2)
+		spawn_z()
+		var z: Zom = zs[-1]
+		z.g.position = N.k_b.p + Vector3(0, -0.36, -2.0)
+		z.rise = 0.0; z.riseY = z.g.position.y
+		z.sp = 0.0
+		z.hp = 100000
+		yaw = 0.0; pitch = -0.2
+		await frames(3)
+		var hp0 := z.hp
+		gs.trig = true
+		await frames(6)
+		gs.trig = false
+		check(z.hp < hp0, "%s hits a zombie (damage %d)" % [gk, hp0 - z.hp])
+		z.hp = 0; kill_z(z, "body")
+		await frames(4)
+	# reload refills the magazine
+	gs.guns = [mk("rifle")]; gs.cur = 0; style_vm()
+	gs.guns[0].mag = 2
+	reload()
+	await frames(150)
+	check(gs.guns[0].mag == 20 and gs.guns[0].res == 122, "reload (%d / %d)" % [gs.guns[0].mag, gs.guns[0].res])
+	# power-ups
+	for pk in PWD:
+		take_power(pk)
+	check(gs.insta > 0 and gs.dbl > 0, "power-ups apply")
+	# zombies find the player upstairs
+	gs.insta = 0; gs.dbl = 0
+	gs.guns = [mk("pistol")]; gs.cur = 0; style_vm()
+	pos = N.b1.p; feet = FL; gs.hp = 1e9; gs.maxhp = 1e9
+	for i in 3: spawn_z()
+	var hit0: float = gs.hp
+	await frames(60 * 90)
+	check(gs.hp < hit0, "zombies reach the player upstairs")
+	print("SCENARIO DONE, failures: ", scen_fail)
+	get_tree().quit()
+
+
+func floormap() -> void:
+	await get_tree().physics_frame
+	await get_tree().physics_frame
+	space = get_world_3d().direct_space_state
+	for lvl in [0, 1]:
+		print("LEVEL ", lvl)
+		var y0 := (FL + 0.3) if lvl == 1 else 0.3
+		var zpx := 1000.0
+		while zpx <= 2000.0:
+			var row := ""
+			var xpx := 330.0
+			while xpx <= 680.0:
+				var h := ray(Vector3(X(xpx), y0, Z(zpx)), Vector3(X(xpx), y0 - 9, Z(zpx)))
+				var c := " "
+				if not h.is_empty():
+					var fy: float = h.position.y
+					if lvl == 1: c = "#" if abs(fy - FL) < 0.12 else ("o" if fy > FL else ("_" if fy < 0.5 else "s"))
+					else: c = "#" if abs(fy) < 0.06 else ("k" if abs(fy + 0.36) < 0.06 else ("o" if fy > 0.06 else "s"))
+				# mark nav nodes
+				for id in N:
+					var np: Vector3 = N[id].p
+					if abs(np.x - X(xpx)) < 0.08 and abs(np.z - Z(zpx)) < 0.08 and ((lvl == 1) == (np.y > 1)): c = "*"
+				row += c
+				xpx += 6.0
+			print("%4d " % zpx, row)
+			zpx += 12.0
+	get_tree().quit()
+
+
+# Builds a grid of places the player could stand (same clearance checks as walking) and
+# flood-fills from the kitchen. Returns the set of nav nodes whose spot is reachable.
+func reach_test() -> Dictionary:
+	var t0 := Time.get_ticks_msec()
+	await get_tree().physics_frame
+	space = get_world_3d().direct_space_state
+	const CELL := 0.15
+	var cells := {}
+	var x0 := X(330); var x1 := X(680); var z0 := Z(1000); var z1 := Z(2000)
+	var nx := int((x1 - x0) / CELL); var nz := int((z1 - z0) / CELL)
+	for ix in nx:
+		for iz in nz:
+			var x := x0 + ix * CELL; var z := z0 + iz * CELL
+			for top in [FL + 0.3, 0.3]:
+				var h := ray(Vector3(x, top, z), Vector3(x, top - 4.0, z))
+				if h.is_empty(): continue
+				var fy: float = h.position.y
+				if top > 1 and fy < 1.2 and fy > 0.2: pass
+				var key := "%d,%d,%d" % [ix, iz, int(round(fy * 10))]
+				if cells.has(key): continue
+				# clearance: no wall within the player's radius at body heights
+				var ok := true
+				for hh in [0.5, 1.3, 1.75]:
+					for a in 8:
+						var d := Vector3(cos(a * PI / 4), 0, sin(a * PI / 4))
+						var o := Vector3(x, fy + hh, z)
+						if not ray(o, o + d * (R - 0.05)).is_empty(): ok = false; break
+					if not ok: break
+				if ok: cells[key] = Vector4(ix, iz, fy, 0)
+	# index by column for neighbour lookup
+	var col := {}
+	for k in cells:
+		var c: Vector4 = cells[k]
+		var ck := "%d,%d" % [c.x, c.y]
+		if not col.has(ck): col[ck] = []
+		col[ck].append(k)
+	var start := ""
+	var sp: Vector3 = N.k_b.p
+	var bd := 1e9
+	for k in cells:
+		var c: Vector4 = cells[k]
+		var d: float = Vector2(x0 + c.x * CELL - sp.x, z0 + c.y * CELL - sp.z).length() + abs(c.z - sp.y + 0.36)
+		if d < bd: bd = d; start = k
+	var seen := {start: true}
+	var q := [start]
+	while q.size() > 0:
+		var k: String = q.pop_back()
+		var c: Vector4 = cells[k]
+		for dd in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]:
+			var ck := "%d,%d" % [c.x + dd.x, c.y + dd.y]
+			if not col.has(ck): continue
+			for k2 in col[ck]:
+				if seen.has(k2): continue
+				var c2: Vector4 = cells[k2]
+				if abs(c2.z - c.z) > STEP: continue
+				var o := Vector3(x0 + c.x * CELL, max(c.z, c2.z) + 0.22, z0 + c.y * CELL)
+				if not ray(o, o + Vector3(dd.x, 0, dd.y) * CELL).is_empty(): continue
+				seen[k2] = true
+				q.append(k2)
+	if "--reachmap" in OS.get_cmdline_user_args():
+		for iz in range(int((Z(1440) - z0) / CELL), int((Z(1900) - z0) / CELL)):
+			var row := ""
+			for ix in nx:
+				var ch := " "
+				var ck := "%d,%d" % [ix, iz]
+				if col.has(ck):
+					for k in col[ck]:
+						var c: Vector4 = cells[k]
+						if c.z > 1.5:
+							ch = "#" if seen.has(k) else "."
+				else:
+					# show columns with no standable upstairs cell
+					ch = "x"
+				for id in N:
+					var np: Vector3 = N[id].p
+					if np.y > 1 and abs(np.x - (x0 + ix * CELL)) < CELL * 0.5 and abs(np.z - (z0 + iz * CELL)) < CELL * 0.5: ch = "*"
+				row += ch
+			print("%5.0f " % (1000 + (z0 + iz * CELL) / S + 460 - 1000 + 1000 - 1000), row)
+	var out := {}
+	for id in N:
+		var np: Vector3 = N[id].p
+		var best := 1e9
+		for k in seen:
+			var c: Vector4 = cells[k]
+			var d: float = Vector2(x0 + c.x * CELL - np.x, z0 + c.y * CELL - np.z).length()
+			if abs(c.z - np.y) < 0.8 and d < best: best = d
+		if best < 0.6: out[id] = true
+	print("  reachable cells: ", seen.size(), " of ", cells.size(), " in ", Time.get_ticks_msec() - t0, " ms")
+	return out
+
+
+# staged views for checking how things look
+func showcase(h: String) -> void:
+	start_game()
+	gs.toSpawn = 0; gs.breakT = -1e9; gs.hp = 1e9; gs.maxhp = 1e9
+	await frames(3)
+	if h.begins_with("#show2"):
+		pos = N.yard.p + Vector3(0, 0, 0.6); yaw = 0.0
+	else:
+		pos = N.k_b.p; yaw = PI
+	feet = floor_at(pos.x, pos.z)
+	for i in 3:
+		spawn_z()
+		var z: Zom = zs[-1]
+		var fwd := Vector3(-sin(yaw), 0, -cos(yaw))
+		var side := Vector3(cos(yaw), 0, -sin(yaw))
+		z.g.position = pos + fwd * (2.2 + i * 1.3) + side * ((i - 1) * 0.8)
+		z.riseY = floor_at(z.g.position.x, z.g.position.z)
+		if z.riseY == INF: z.riseY = feet
+		z.rise = 0.35 if i == 2 else 0.0
+		z.g.position.y = z.riseY
+		z.sp = 0.0
+		z.g.rotation.y = yaw
+	if h.begins_with("#show3"):
+		gs.guns = [mk("shotgun")]; gs.cur = 0; style_vm()
+	await frames(60)
+	gs.trig = true
+
+
+func ceilprobe() -> void:
+	await get_tree().physics_frame
+	await get_tree().physics_frame
+	space = get_world_3d().direct_space_state
+	var box := AABB(Vector3(X(355), FL - 0.6, Z(1420)), Vector3(X(440) - X(355), 2.0, Z(1520) - Z(1420)))
+	for mi in find_children("C_*", "MeshInstance3D", true, false):
+		var ab: AABB = mi.global_transform * mi.get_aabb()
+		if ab.intersects(box):
+			print("OBJ %s x %.0f-%.0f  z %.0f-%.0f  y %.2f-%.2f" % [mi.name, ab.position.x / S + 505, ab.end.x / S + 505, ab.position.z / S + 1460, ab.end.z / S + 1460, ab.position.y, ab.end.y])
+	for zz in range(1430, 1500, 6):
+		var line := ""
+		for xx in range(360, 436, 6):
+			var h := ray(Vector3(X(xx), FL + 0.3, Z(zz)), Vector3(X(xx), FL - 2, Z(zz)))
+			line += ("%4.2f " % h.position.y) if not h.is_empty() else " --- "
+		print("FLR %d %s" % [zz, line])
+	var ff := floor_at(0, 0)
+	for xx in [400, 410, 420, 430]:
+		var line := ""
+		for zz in range(1440, 1520, 6):
+			feet = FL
+			var f := floor_at(X(xx), Z(zz))
+			line += "%.2f " % f
+		print(xx, ": ", line)
+	for pt in [[425, 1300, 1.0], [450, 1200, 1.0], [540, 1100, 1.0], [600, 1600, 1.0], [400, 1750, 1.0], [420, 1600, FL + 1.0], [470, 1360, FL + 1.0]]:
+		var o := Vector3(X(pt[0]), pt[2], Z(pt[1]))
+		var h := ray(o, o + Vector3(0, 6, 0))
+		if h.is_empty(): print(pt, " nothing above"); continue
+		var mi: Node = h.collider.get_parent()
+		var mat: Material = mi.get_active_material(0) if mi is MeshInstance3D else null
+		print(pt, " hit y=%.2f n=%s mesh=%s cull=%s" % [h.position.y, h.normal, mi.name, (mat as BaseMaterial3D).cull_mode if mat else -1])
+	get_tree().quit()
