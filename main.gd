@@ -843,8 +843,6 @@ func setup_hud() -> void:
 	for l in [t, t2, help]: l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	var play_b := button(vb, "Play")
 	play_b.pressed.connect(start_game)
-	var house_b := button(vb, "Back to the house")
-	house_b.pressed.connect(func(): if OS.has_feature("web"): JavaScriptBridge.eval("location.href='/house/'"))
 	# game over
 	over_panel = overlay(root)
 	over_panel.visible = false
